@@ -1,4 +1,5 @@
-﻿<#
+<#
+.V2
 .SYNOPSIS
   Cree les comptes Active Directory de Nova Syndicate a partir d'un fichier CSV.
 
@@ -110,8 +111,11 @@ foreach ($U in $Users) {
         # --- Dossier personnel et droits NTFS ---
         if ($CreateHome) {
             $HomeDir = Join-Path $HomeBasePath $Sam
-            New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null
-            icacls $HomeDir /inheritance:r /grant "${NetBios}\${Sam}:(OI)(CI)M" "BUILTIN\Administrators:(OI)(CI)F" "NT AUTHORITY\SYSTEM:(OI)(CI)F" | Out-Null
+            # CreateDirectory fonctionne sur un chemin reseau (New-Item -Force echoue sur \\serveur\partage)
+            [System.IO.Directory]::CreateDirectory($HomeDir) | Out-Null
+            # Groupes locaux identifies par SID (Administrateurs S-1-5-32-544, SYSTEM S-1-5-18) : independant de la langue
+            icacls $HomeDir /inheritance:r /grant "${NetBios}\${Sam}:(OI)(CI)M" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls a echoue sur $HomeDir" }
             Set-ADUser -Identity $Sam -HomeDirectory $HomeDir -HomeDrive "U:"
             Write-Log "$Sam : dossier $HomeDir cree, droits appliques." "OK"
         }
