@@ -32,6 +32,14 @@ param(
 $ErrorActionPreference = "Stop"
 function Step([string]$m) { Write-Host "[fs1] $m" -ForegroundColor Cyan }
 
+# --- Identites independantes de la langue (SID bien connus) ---
+# Administrateurs locaux S-1-5-32-544, SYSTEM S-1-5-18, et SID du domaine -512 (Admins) / -513 (Utilisateurs)
+$domSid  = ([System.Security.Principal.NTAccount]"$Domain\GRP-Admin").Translate([System.Security.Principal.SecurityIdentifier]).AccountDomainSid.Value
+function SidName([string]$sid) { (New-Object System.Security.Principal.SecurityIdentifier($sid)).Translate([System.Security.Principal.NTAccount]).Value }
+$nameDomAdmins = SidName "$domSid-512"
+$nameDomUsers  = SidName "$domSid-513"
+function Run-Icacls { icacls @args | Out-Null; if ($LASTEXITCODE -ne 0) { throw "icacls a echoue : $($args -join ' ')" } }
+
 # --- 1. Disque de donnees ---
 Step "Disque de donnees"
 $disk = Get-Disk | Where-Object PartitionStyle -eq 'RAW' | Select-Object -First 1
@@ -55,12 +63,12 @@ foreach ($r in $Roles) { New-Item -ItemType Directory -Force -Path "$Base\Servic
 
 # --- 3. Droits NTFS ---
 Step "Droits NTFS"
-$adm = "BUILTIN\Administrators:(OI)(CI)F"
-$sys = "NT AUTHORITY\SYSTEM:(OI)(CI)F"
+$adm = "*S-1-5-32-544:(OI)(CI)F"
+$sys = "*S-1-5-18:(OI)(CI)F"
 
 # Racines : seuls les administrateurs ont le controle, Domain Users peut lister ce dossier (lui seul)
 foreach ($root in "$Base\Users","$Base\Services") {
-    icacls $root /inheritance:r /grant $adm $sys "${Domain}\Domain Users:(RX)" | Out-Null
+    Run-Icacls $root /inheritance:r /grant $adm $sys "*$domSid-513:(RX)"
 }
 
 # Dossiers de service
@@ -68,7 +76,7 @@ foreach ($r in $Roles) {
     $path  = "$Base\Services\$r"
     $grants = @($adm, $sys, "${Domain}\GRP-Admin:(OI)(CI)F", "${Domain}\GRP-${r}:(OI)(CI)M")
     if ($r -ne "Executive") { $grants += "${Domain}\GRP-Executive:(OI)(CI)RX" }
-    icacls $path /inheritance:r /grant $grants | Out-Null
+    Run-Icacls $path /inheritance:r /grant @grants
     Write-Host "  $r : GRP-$r Modifier, GRP-Admin Controle total" $(if ($r -ne "Executive") { ", GRP-Executive Lecture" })
 }
 
@@ -77,7 +85,8 @@ Step "Partages SMB"
 foreach ($s in @(@{N="Users";P="$Base\Users"}, @{N="Services";P="$Base\Services"})) {
     if (-not (Get-SmbShare -Name $s.N -ErrorAction SilentlyContinue)) {
         New-SmbShare -Name $s.N -Path $s.P -FolderEnumerationMode AccessBased `
-            -FullAccess "${Domain}\Domain Admins" -ChangeAccess "${Domain}\Domain Users" | Out-Null
+            -FullAccess $nameDomAdmins -ChangeAccess $nameDomUsers -ErrorAction Stop | Out-Null
+        if (-not (Get-SmbShare -Name $s.N -ErrorAction SilentlyContinue)) { throw "Partage $($s.N) non cree." }
         Write-Host "  Partage \\$env:COMPUTERNAME\$($s.N) cree."
     } else {
         Write-Host "  Partage $($s.N) deja present."
